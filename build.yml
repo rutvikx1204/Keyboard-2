@@ -1,0 +1,552 @@
+name: Build Honey Keyboard APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project files
+        run: |
+          mkdir -p HoneyKeyboard
+          cat > HoneyKeyboard/settings.gradle <<'EOF_0'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "HoneyKeyboard"
+          include ":app"
+          EOF_0
+          mkdir -p HoneyKeyboard
+          cat > HoneyKeyboard/build.gradle <<'EOF_1'
+          plugins {
+            id 'com.android.application' version '8.5.2' apply false
+            id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          EOF_1
+          mkdir -p HoneyKeyboard
+          cat > HoneyKeyboard/gradle.properties <<'EOF_2'
+          org.gradle.jvmargs=-Xmx3g
+          android.nonTransitiveRClass=true
+          EOF_2
+          mkdir -p HoneyKeyboard/app
+          cat > HoneyKeyboard/app/build.gradle <<'EOF_3'
+          plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+          android {
+            namespace 'com.honey.kb'
+            compileSdk 34
+            defaultConfig { applicationId 'com.honey.kb'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+            kotlinOptions { jvmTarget = '17' }
+          }
+          EOF_3
+          mkdir -p HoneyKeyboard/app/src/main
+          cat > HoneyKeyboard/app/src/main/AndroidManifest.xml <<'EOF_4'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <application android:label="Honey Keyboard" android:icon="@android:drawable/sym_def_app_icon">
+              <service android:name=".KbService" android:label="Honey Keyboard" android:exported="true" android:permission="android.permission.BIND_INPUT_METHOD">
+                <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
+                <meta-data android:name="android.view.im" android:resource="@xml/method"/>
+              </service>
+              <activity android:name=".Main" android:exported="true" android:label="Honey Keyboard">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF_4
+          mkdir -p HoneyKeyboard/app/src/main/res/xml
+          cat > HoneyKeyboard/app/src/main/res/xml/method.xml <<'EOF_5'
+          <?xml version="1.0" encoding="utf-8"?>
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android" android:settingsActivity="com.honey.kb.Main"/>
+          EOF_5
+          mkdir -p HoneyKeyboard/app/src/main/java/com/honey/kb
+          cat > HoneyKeyboard/app/src/main/java/com/honey/kb/Util.kt <<'EOF_6'
+          package com.honey.kb
+          import android.content.Context
+          import android.media.AudioAttributes
+          import android.media.SoundPool
+          import java.io.File
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+
+          object Theme {
+            val names = arrayOf("Midnight","AMOLED","Candy","Ocean","Sunset","Light")
+            val bg = intArrayOf(0xFF0D0F14.toInt(),0xFF000000.toInt(),0xFF3A1F3D.toInt(),0xFF0B2A3C.toInt(),0xFF3B1D12.toInt(),0xFFE9EBF2.toInt())
+            val ac = intArrayOf(0xFF4F7CFF.toInt(),0xFFFF4F8B.toInt(),0xFF22C58B.toInt(),0xFFFFB020.toInt(),0xFF9B5CFF.toInt(),0xFFFF6A3D.toInt())
+            fun mix(a:Int,b:Int,t:Float):Int {
+              fun ch(sh:Int)=(((a shr sh) and 255)*(1-t)+((b shr sh) and 255)*t).toInt()
+              return (255 shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+            }
+          }
+
+          object Snd {
+            var sp: SoundPool? = null
+            val ids = IntArray(4)
+            fun init(c: Context) {
+              if (sp != null) return
+              val s = SoundPool.Builder().setMaxStreams(6).setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build()
+              sp = s
+              val d = arrayOf(doubleArrayOf(40.0,1800.0,300.0,1.0,5.0), doubleArrayOf(120.0,500.0,900.0,0.0,5.0), doubleArrayOf(150.0,300.0,1200.0,0.0,5.0), doubleArrayOf(70.0,160.0,110.0,0.0,4.0))
+              for (i in 0..3) { val f = File(c.cacheDir, "s$i.wav"); f.writeBytes(wav(d[i])); ids[i] = s.load(f.path, 1) }
+            }
+            fun wav(a: DoubleArray): ByteArray {
+              val sr = 22050
+              val n = (sr * a[0] / 1000).toInt()
+              val b = ByteBuffer.allocate(44 + n * 2).order(ByteOrder.LITTLE_ENDIAN)
+              b.put("RIFF".toByteArray()); b.putInt(36 + n * 2); b.put("WAVE".toByteArray()); b.put("fmt ".toByteArray())
+              b.putInt(16); b.putShort(1.toShort()); b.putShort(1.toShort()); b.putInt(sr); b.putInt(sr * 2)
+              b.putShort(2.toShort()); b.putShort(16.toShort()); b.put("data".toByteArray()); b.putInt(n * 2)
+              var ph = 0.0
+              for (i in 0 until n) {
+                val t = i.toDouble() / n
+                ph += 2 * Math.PI * (a[1] + (a[2] - a[1]) * t) / sr
+                var v = Math.sin(ph)
+                if (a[3] > 0) v = if (v > 0) 0.6 else -0.6
+                b.putShort((v * Math.exp(-a[4] * t) * 14000).toInt().toShort())
+              }
+              return b.array()
+            }
+            fun play(i: Int, v: Float) { if (i in 0..3) sp?.play(ids[i], v, v, 1, 0, 1f) }
+          }
+          EOF_6
+          mkdir -p HoneyKeyboard/app/src/main/java/com/honey/kb
+          cat > HoneyKeyboard/app/src/main/java/com/honey/kb/Main.kt <<'EOF_7'
+          package com.honey.kb
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.*
+
+          class Main : Activity() {
+            override fun onCreate(b: Bundle?) {
+              super.onCreate(b)
+              val p = getSharedPreferences("p", 0)
+              val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL; l.setPadding(40, 60, 40, 40)
+              val sv = ScrollView(this); sv.addView(l); setContentView(sv)
+              fun lbl(t: String) { val v = TextView(this); v.text = t; v.textSize = 15f; v.setPadding(0, 30, 0, 6); l.addView(v) }
+              fun btn(t: String, f: (Button) -> Unit) { val bt = Button(this); bt.text = t; bt.isAllCaps = false; bt.setOnClickListener { f(bt) }; l.addView(bt) }
+              fun cyc(n: String, k: String, o: Array<String>) {
+                var c = p.getInt(k, 0).coerceIn(0, o.size - 1)
+                btn(n + ": " + o[c]) { bt -> c = (c + 1) % o.size; p.edit().putInt(k, c).apply(); bt.text = n + ": " + o[c] }
+              }
+              fun sk(n: String, k: String, mn: Int, mx: Int, d: Int) {
+                lbl(n)
+                val s = SeekBar(this); s.max = mx - mn; s.progress = p.getInt(k, d) - mn
+                s.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                  override fun onProgressChanged(a: SeekBar?, v: Int, u: Boolean) { p.edit().putInt(k, v + mn).apply() }
+                  override fun onStartTrackingTouch(a: SeekBar?) {}
+                  override fun onStopTrackingTouch(a: SeekBar?) {}
+                })
+                l.addView(s)
+              }
+              lbl("Honey Keyboard - setup")
+              btn("1) Keyboard ON karo") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+              btn("2) Honey Keyboard chuno") { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker() }
+              lbl("Customize (keyboard dobara kholne par apply hota hai)")
+              cyc("Animation", "anim", arrayOf("Ripple","Pop bubble","Sparks","Wave","Neon glow","None"))
+              cyc("Tap sound", "snd", arrayOf("Click","Pop","Bubble","Typewriter","Off"))
+              cyc("Theme", "th", Theme.names)
+              cyc("Accent color", "acc", arrayOf("Blue","Pink","Green","Amber","Purple","Orange"))
+              btn("Vibration: " + (if (p.getInt("vib", 1) == 1) "ON" else "OFF")) { bt -> val v = 1 - p.getInt("vib", 1); p.edit().putInt("vib", v).apply(); bt.text = "Vibration: " + (if (v == 1) "ON" else "OFF") }
+              sk("Volume", "vol", 0, 100, 60); sk("Key height", "kh", 36, 64, 46); sk("Roundness", "rad", 0, 26, 10); sk("Gap", "gp", 2, 12, 6)
+              lbl("Yaha type karke test karo:")
+              val et = EditText(this); et.hint = "Type here..."; l.addView(et)
+            }
+          }
+          EOF_7
+          mkdir -p HoneyKeyboard/app/src/main/java/com/honey/kb
+          cat > HoneyKeyboard/app/src/main/java/com/honey/kb/KbService.kt <<'EOF_8'
+          package com.honey.kb
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.inputmethodservice.InputMethodService
+          import android.view.View
+          import android.view.inputmethod.EditorInfo
+          import android.widget.Toast
+
+          class KbService : InputMethodService() {
+            lateinit var v: KbView
+            val undo = ArrayList<() -> Unit>()
+            val clips = ArrayList<Pair<String, Long>>()
+            val notes = ArrayList<String>()
+            var note = -1
+            var noteTxt = ""
+            var sug = listOf("I", "Hello", "Thanks")
+            var word = ""
+            val W = "hello hi how are you what the thanks please good morning night love okay where when why call me tomorrow today sorry welcome happy birthday song video friend family work home kya kaise hai nahi theek accha bhai namaste dhanyavaad aap mera tera kab kahan kyun chalo bolo suno dekho".split(" ")
+
+            override fun onCreate() {
+              super.onCreate()
+              Snd.init(this)
+              val s = getSharedPreferences("p", 0).getString("notes", "") ?: ""
+              if (s.isNotEmpty()) notes.addAll(s.split("\u0001"))
+              val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              cm.addPrimaryClipChangedListener {
+                val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+                if (!t.isNullOrEmpty()) {
+                  clips.removeAll { it.first == t }
+                  clips.add(0, Pair(t, System.currentTimeMillis()))
+                  prune()
+                  if (::v.isInitialized) v.invalidate()
+                }
+              }
+            }
+            override fun onCreateInputView(): View { v = KbView(this); return v }
+            override fun onEvaluateFullscreenMode() = false
+            override fun onStartInputView(info: EditorInfo?, restarting: Boolean) { super.onStartInputView(info, restarting); v.load(); after() }
+
+            fun prune() { val n = System.currentTimeMillis(); clips.removeAll { n - it.second > 600000 } }
+            fun toast(m: String) { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() }
+            fun saveN() { getSharedPreferences("p", 0).edit().putString("notes", notes.joinToString("\u0001")).apply() }
+
+            fun put(t: String) { if (note >= 0) { noteTxt += t; notes[note] = noteTxt; saveN() } else currentInputConnection?.commitText(t, 1) }
+            fun cut(n: Int) { if (note >= 0) { noteTxt = noteTxt.dropLast(n); notes[note] = noteTxt; saveN() } else currentInputConnection?.deleteSurroundingText(n, 0) }
+            fun ins(t: String) { put(t); undo.add { cut(t.length) }; if (undo.size > 300) undo.removeAt(0); after() }
+            fun back() {
+              if (note < 0) {
+                val sel = currentInputConnection?.getSelectedText(0)
+                if (!sel.isNullOrEmpty()) { currentInputConnection?.commitText("", 1); val t = sel.toString(); undo.add { put(t) }; after(); return }
+              }
+              val b = if (note >= 0) noteTxt.takeLast(2) else (currentInputConnection?.getTextBeforeCursor(2, 0)?.toString() ?: "")
+              if (b.isEmpty()) return
+              val n = if (b.length >= 2 && Character.isLowSurrogate(b[1]) && Character.isHighSurrogate(b[0])) 2 else 1
+              val r = b.takeLast(n)
+              cut(n); undo.add { put(r) }; after()
+            }
+            fun undoOp() {
+              if (undo.isEmpty()) { toast("Undo ke liye kuch nahi"); return }
+              undo.removeAt(undo.size - 1).invoke(); after()
+            }
+            fun enter() {
+              val ei = currentInputEditorInfo
+              val a = (ei?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+              val ok = a == EditorInfo.IME_ACTION_GO || a == EditorInfo.IME_ACTION_SEARCH || a == EditorInfo.IME_ACTION_SEND || a == EditorInfo.IME_ACTION_DONE || a == EditorInfo.IME_ACTION_NEXT
+              if (note < 0 && ei != null && (ei.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0 && ok) currentInputConnection?.performEditorAction(a) else ins("\n")
+            }
+            fun capsOn(): Boolean {
+              if (note >= 0) return noteTxt.isEmpty() || noteTxt.endsWith(". ") || noteTxt.endsWith("\n")
+              val ei = currentInputEditorInfo ?: return false
+              return (currentInputConnection?.getCursorCapsMode(ei.inputType) ?: 0) != 0
+            }
+            fun after() {
+              val tb = if (note >= 0) noteTxt.takeLast(20) else (currentInputConnection?.getTextBeforeCursor(20, 0)?.toString() ?: "")
+              word = Regex("[\\p{L}']+$").find(tb)?.value ?: ""
+              sug = if (word.isEmpty()) listOf("I", "Hello", "Thanks") else W.filter { it.startsWith(word.lowercase()) && it != word.lowercase() }.take(3).ifEmpty { listOf(word) }
+              if (::v.isInitialized) { v.autoCap(); v.invalidate() }
+            }
+            fun pick(i: Int) {
+              val w = sug.getOrNull(i) ?: return
+              val old = word
+              cut(old.length); put("$w "); undo.add { cut(w.length + 1); put(old) }; after()
+            }
+            fun openNote(i: Int) { note = i; noteTxt = notes[i]; undo.clear(); after() }
+            fun newNote() { notes.add(0, ""); saveN(); openNote(0) }
+            fun toggleNote() {
+              if (note >= 0) {
+                if (noteTxt.isBlank()) notes.removeAt(note)
+                note = -1; noteTxt = ""; saveN(); undo.clear(); toast("Note save ho gaya"); after()
+              } else {
+                if (notes.isEmpty() || notes[0].isNotBlank()) notes.add(0, "")
+                openNote(0); toast("Note mode ON - ab jo type karoge note me jayega")
+              }
+            }
+            fun delNote(i: Int) {
+              notes.removeAt(i)
+              if (note == i) { note = -1; noteTxt = "" } else if (note > i) note--
+              saveN(); after()
+            }
+          }
+          EOF_8
+          mkdir -p HoneyKeyboard/app/src/main/java/com/honey/kb
+          cat > HoneyKeyboard/app/src/main/java/com/honey/kb/KbView.kt <<'EOF_9'
+          package com.honey.kb
+          import android.content.Intent
+          import android.graphics.*
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.view.HapticFeedbackConstants
+          import android.view.MotionEvent
+          import android.view.View
+
+          class KbView(val s: KbService) : View(s) {
+            val TB = 40f
+            val SG = 36f
+            val dn = resources.displayMetrics.density
+            fun dp(x: Number) = x.toFloat() * dn
+            val pt = Paint(Paint.ANTI_ALIAS_FLAG)
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+            class Key(val id: String, val lb: String, val w: Float = 1f, val sp: Boolean = false) { var x = 0f; var y = 0f; var wd = 0f; var h = 0f; var down = false; var rel = 0L }
+            class Rip(val x: Float, val y: Float, val k: Key, val t: Long, val g: Boolean)
+            class Spk(val x: Float, val y: Float, val a: Float, val t: Long)
+            class Ptr(val k: Key, val x: Float) { var lp = false; var run: Runnable? = null }
+            class Item(val t: String, val f: () -> Unit, val d: (() -> Unit)? = null)
+            val keys = ArrayList<Key>()
+            var page = "abc"; var lang = 0; var shift = 1; var lastSh = 0L
+            var anim = 0; var snd = 0; var vol = 0.6f; var vib = true; var kh = 46f; var rad = 10f; var gp = 6f
+            var bgc = 0; var keyc = 0; var spc = 0; var txc = 0; var acc = 0
+            val rips = ArrayList<Rip>(); val spk = ArrayList<Spk>()
+            var wx = 0f; var wy = 0f; var wt = -1000L
+            var pOff = 0f
+            val ptrs = HashMap<Int, Ptr>()
+            val hd = Handler(Looper.getMainLooper())
+            var pId = -1; var px = 0f; var py = 0f; var pO = 0f; var pMoved = false
+            val LAYS = arrayOf(arrayOf("qwertyuiop","asdfghjkl","zxcvbnm"), arrayOf("qwertyuiop","asdfghjkl","zxcvbnm"), arrayOf("कखगघचछजझटठ","डतथदधनपफबभ","मयरलवशसह"), arrayOf("qwertyuiop","asdfghjklñ","zxcvbnm"))
+            val HI2 = arrayOf("अआइईउऊएऐओऔ", "ािीुूेैोौं", "ःँृ्ऋ़ॅ")
+            val LN = arrayOf("English", "Hinglish", "हिंदी", "Español")
+            val ALT = mapOf("e" to "é", "a" to "á", "u" to "ü", "o" to "ö", "n" to "ñ", "c" to "ç", "i" to "ï", "s" to "ß")
+            val EMO = "😀 😁 😂 🤣 😊 😍 😘 😎 🤔 😴 😭 😡 🥳 🤩 🙏 👍 👎 👏 🙌 💪 🔥 ✨ 💯 ❤️ 💔 💙 💚 💛 🎉 🎶 🎧 📱 💻 📸 🌹 🌞 🌙 ⭐ 🍕 🍔 ☕ 🎂 🎁 🚀 ✈️ 🏠 🇮🇳 ⚽ 🏏 🙈 😅 😇 🥺 😜 🤗 🤝 👀 💬 ✅ ❌ ⚡".split(" ")
+
+            fun load() {
+              val p = s.getSharedPreferences("p", 0)
+              anim = p.getInt("anim", 0); snd = p.getInt("snd", 0); vol = p.getInt("vol", 60) / 100f; vib = p.getInt("vib", 1) == 1
+              kh = p.getInt("kh", 46).toFloat(); rad = p.getInt("rad", 10).toFloat(); gp = p.getInt("gp", 6).toFloat()
+              val t = p.getInt("th", 0).coerceIn(0, 5)
+              bgc = Theme.bg[t]; acc = Theme.ac[p.getInt("acc", 0).coerceIn(0, 5)]
+              if (t == 5) { keyc = -1; txc = 0xFF14161C.toInt(); spc = 0xFFD0D4E0.toInt() } else { keyc = Theme.mix(bgc, -1, 0.16f); spc = Theme.mix(bgc, -1, 0.08f); txc = -1 }
+              requestLayout(); build(); invalidate()
+            }
+            override fun onMeasure(w: Int, hh: Int) { setMeasuredDimension(MeasureSpec.getSize(w), (dp(TB + SG) + dp(gp) + 5 * (dp(kh) + dp(gp))).toInt()) }
+            override fun onSizeChanged(w: Int, hh: Int, ow: Int, oh: Int) { super.onSizeChanged(w, hh, ow, oh); build() }
+
+            fun ks(t: String) = t.map { Key(it.toString(), it.toString()) }
+            fun bk() = Key("BS", "⌫", 1.5f, true)
+            fun bot(back: Boolean) = listOf(Key(if (back) "AB" else "S1", if (back) "abc" else "?123", 1.5f, true), Key(",", ","), Key("NT", "📝"), Key("SP", LN[lang], 4f, true), Key(".", "."), Key("EN", "⏎", 1.5f, true))
+            fun build() {
+              val L = if (lang == 2 && shift > 0) HI2 else LAYS[lang]
+              val r = ArrayList<List<Key>>()
+              when (page) {
+                "abc" -> { r.add(ks("1234567890")); r.add(ks(L[0])); r.add(ks(L[1])); r.add(listOf(Key("SH", "⇧", 1.5f, true)) + ks(L[2]) + bk()); r.add(bot(false)) }
+                "s1" -> { r.add(ks("1234567890")); r.add(ks("@#£_&-+()/")); r.add(ks("*\"':;!?~|")); r.add(listOf(Key("S2", "=\\<", 1.5f, true)) + ks("%€•°√÷×") + bk()); r.add(bot(true)) }
+                "s2" -> { r.add(ks("~`|•√π÷×§∆")); r.add(ks("£¢€¥$^°={}")); r.add(ks("%©®™✓[]\\<>")); r.add(listOf(Key("S1", "?123", 1.5f, true)) + ks("!?:;\"'") + bk()); r.add(bot(true)) }
+                else -> r.add(listOf(Key("AB", "abc", 1.5f, true), Key("SP", LN[lang], 5.5f, true), bk(), Key("EN", "⏎", 1.5f, true)))
+              }
+              place(r)
+            }
+            fun place(r: List<List<Key>>) {
+              keys.clear()
+              val W = width.toFloat(); if (W <= 0f) return
+              val g = dp(gp); val kH = dp(kh); val top = dp(TB + SG) + g / 2
+              var mx = 10f
+              for (row in r) { val t = row.sumOf { it.w.toDouble() }.toFloat(); if (t > mx) mx = t }
+              val cell = (W - dp(6) + g) / mx
+              r.forEachIndexed { i, row ->
+                val ri = if (r.size == 1) 4 else i
+                val sw = row.sumOf { it.w.toDouble() }.toFloat()
+                var x = (W - (sw * cell - g)) / 2
+                for (k in row) { k.x = x; k.y = top + ri * (kH + g); k.wd = k.w * cell - g; k.h = kH; x += k.w * cell; keys.add(k) }
+              }
+              invalidate()
+            }
+            fun autoCap() { if (lang == 2 || shift == 2 || page != "abc") return; val n = if (s.capsOn()) 1 else 0; if (n != shift) shift = n }
+            fun panel() = page == "emo" || page == "clip" || page == "notes"
+            fun pv(k: Key, n: Long): Float { if (k.down) return 1f; val t = (n - k.rel) / 200f; return if (t >= 1f) 0f else 1f - t }
+            fun lab(k: Key): String {
+              if (k.id.length == 1) {
+                val ty = Character.getType(k.id[0])
+                if (ty == Character.NON_SPACING_MARK.toInt() || ty == Character.COMBINING_SPACING_MARK.toInt()) return "◌" + k.id
+                if (page == "abc" && lang != 2 && shift > 0 && k.id[0].isLetter()) return k.id.uppercase()
+              }
+              return if (k.id == "SH" && shift == 2) "⇪" else k.lb
+            }
+            fun txt(c: Canvas, t: String, cx: Float, cy: Float, sz: Float, col: Int) { tp.textSize = sz; tp.color = col; c.drawText(t, cx, cy - (tp.ascent() + tp.descent()) / 2, tp) }
+            fun items(): List<Item> = when (page) {
+              "emo" -> EMO.map { e -> Item(e, { s.ins(e) }) }
+              "clip" -> { s.prune(); s.clips.toList().map { c -> Item(c.first, { s.ins(c.first) }, { s.clips.remove(c) }) } }
+              else -> listOf(Item("＋  New note", { s.newNote(); page = "abc"; build() })) + s.notes.mapIndexed { i, n -> Item(if (n.isBlank()) "(khali)" else n, { s.openNote(i); page = "abc"; build() }, { s.delNote(i) }) }
+            }
+            fun panTop() = dp(TB + SG) + dp(gp) / 2
+            fun panH() = 4 * (dp(kh) + dp(gp)) - dp(gp)
+            fun maxOff(): Float { val cols = if (page == "emo") 8 else 1; val rows = (items().size + cols - 1) / cols; return Math.max(0f, rows * dp(kh) - panH()) }
+
+            override fun onDraw(c: Canvas) {
+              val now = SystemClock.uptimeMillis(); var act = false
+              c.drawColor(bgc)
+              val W = width.toFloat(); val tb = dp(TB); val sg = dp(SG); val r = dp(rad)
+              pt.style = Paint.Style.FILL
+              val ic = arrayOf("📋", "🌐", "😊", "📒", "↩", "⚙️")
+              for (i in ic.indices) {
+                val cx = W * (i + 0.5f) / 6
+                if ((i == 0 && page == "clip") || (i == 2 && page == "emo") || (i == 3 && page == "notes")) { pt.color = acc; c.drawRoundRect(cx - dp(22), tb / 2 - dp(15), cx + dp(22), tb / 2 + dp(15), dp(15), dp(15), pt) }
+                txt(c, ic[i], cx, tb / 2, dp(19), txc)
+              }
+              if (s.note >= 0) txt(c, "📝 " + s.noteTxt.takeLast(26).replace("\n", " ") + " ▏", W / 2, tb + sg / 2, dp(15), acc)
+              else s.sug.forEachIndexed { i, t -> txt(c, t, W * (i + 0.5f) / s.sug.size, tb + sg / 2, dp(16), txc) }
+              for (k in keys) {
+                val p = pv(k, now); if (p > 0) act = true
+                var dy = 0f
+                if (anim == 3) {
+                  val d = Math.hypot((k.x + k.wd / 2 - wx).toDouble(), (k.y + k.h / 2 - wy).toDouble()).toFloat()
+                  val lt = now - wt - d
+                  if (d < dp(140) && lt > 0 && lt < 160) { dy = Math.sin(Math.PI * lt / 160).toFloat() * dp(3.5f); act = true }
+                }
+                val sc = 1f - 0.12f * p
+                val cx = k.x + k.wd / 2; val cy = k.y + k.h / 2 + dy
+                val hw = k.wd / 2 * sc; val hh = k.h / 2 * sc
+                val col = when { k.id == "EN" -> acc; k.id == "SH" && shift > 0 -> acc; k.id == "NT" && s.note >= 0 -> acc; k.sp -> spc; else -> keyc }
+                pt.color = col
+                c.drawRoundRect(cx - hw, cy - hh, cx + hw, cy + hh, r, r, pt)
+                val sz = when { k.id == "SP" -> dp(13); k.id.length > 1 -> dp(17); else -> dp(20) }
+                txt(c, lab(k), cx, cy, sz, if (col == acc) -1 else txc)
+              }
+              if (panel()) {
+                val its = items(); val y0 = panTop(); val ph = panH(); val cols = if (page == "emo") 8 else 1; val ch = dp(kh)
+                c.save(); c.clipRect(0f, y0, W, y0 + ph)
+                its.forEachIndexed { i, m ->
+                  val x = (i % cols) * W / cols; val y = y0 + (i / cols) * ch - pOff
+                  if (y + ch < y0 || y > y0 + ph) return@forEachIndexed
+                  if (page == "emo") txt(c, m.t, x + W / cols / 2, y + ch / 2, dp(26), txc)
+                  else {
+                    pt.color = keyc; c.drawRoundRect(x + dp(4), y + dp(2), x + W - dp(4), y + ch - dp(2), r, r, pt)
+                    tp.textAlign = Paint.Align.LEFT
+                    var t = m.t.replace("\n", " ").take(80)
+                    while (tp.measureText(t) > W - dp(80) && t.length > 1) t = t.dropLast(1)
+                    txt(c, t, dp(14), y + ch / 2, dp(15), txc)
+                    tp.textAlign = Paint.Align.CENTER
+                    if (m.d != null) txt(c, "✕", W - dp(26), y + ch / 2, dp(16), txc)
+                  }
+                }
+                if (its.isEmpty()) txt(c, "Pichhle 10 minute me kuch copy nahi hua", W / 2, y0 + ph / 2, dp(14), txc)
+                c.restore()
+              }
+              val itr = rips.iterator()
+              while (itr.hasNext()) {
+                val rp = itr.next(); val t = (now - rp.t) / 450f
+                if (t >= 1f) { itr.remove(); continue }
+                act = true; val k = rp.k
+                if (rp.g) {
+                  val e = dp(7) * t
+                  pt.style = Paint.Style.STROKE; pt.strokeWidth = dp(3); pt.color = acc; pt.alpha = (255 * (1 - t)).toInt()
+                  c.drawRoundRect(k.x - e, k.y - e, k.x + k.wd + e, k.y + k.h + e, r + e, r + e, pt); pt.style = Paint.Style.FILL
+                } else {
+                  c.save(); val path = Path(); path.addRoundRect(RectF(k.x, k.y, k.x + k.wd, k.y + k.h), r, r, Path.Direction.CW); c.clipPath(path)
+                  pt.color = acc; pt.alpha = (130 * (1 - t)).toInt(); c.drawCircle(rp.x, rp.y, dp(46) * (1 - (1 - t) * (1 - t)), pt); c.restore()
+                }
+                pt.alpha = 255
+              }
+              val si = spk.iterator()
+              while (si.hasNext()) {
+                val sp = si.next(); val t = (now - sp.t) / 520f
+                if (t >= 1f) { si.remove(); continue }
+                act = true; val d = dp(36) * (1 - (1 - t) * (1 - t))
+                pt.color = acc; pt.alpha = (255 * (1 - t)).toInt()
+                c.drawCircle(sp.x + Math.cos(sp.a.toDouble()).toFloat() * d, sp.y + Math.sin(sp.a.toDouble()).toFloat() * d, dp(3.2f) * (1 - t), pt); pt.alpha = 255
+              }
+              if (anim == 1) for (k in keys) {
+                val p = pv(k, now); if (p <= 0f || k.id.length != 1) continue
+                val bw = k.wd * 1.35f; val bh = dp(52); val bx = (k.x + k.wd / 2 - bw / 2).coerceIn(dp(2), W - bw - dp(2)); val by = k.y - bh - dp(6) + (1 - p) * dp(8)
+                pt.color = acc; pt.alpha = (255 * p).toInt(); c.drawRoundRect(bx, by, bx + bw, by + bh, dp(12), dp(12), pt); pt.alpha = 255
+                txt(c, lab(k), bx + bw / 2, by + bh / 2, dp(28), -1)
+              }
+              if (now - wt < 600) act = true
+              if (act) postInvalidateOnAnimation()
+            }
+
+            fun fb() { if (vib) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); Snd.play(snd, vol) }
+            fun fx(k: Key, x: Float, y: Float) {
+              val n = SystemClock.uptimeMillis(); val cx = k.x + k.wd / 2; val cy = k.y + k.h / 2
+              when (anim) {
+                0 -> rips.add(Rip(x, y, k, n, false))
+                4 -> rips.add(Rip(x, y, k, n, true))
+                2 -> for (i in 0..7) spk.add(Spk(cx, cy, i * 0.785f, n))
+                3 -> { wx = cx; wy = cy; wt = n }
+              }
+              postInvalidateOnAnimation()
+            }
+            fun setP(p: String) { page = if (page == p) "abc" else p; pOff = 0f; build() }
+            fun nextLang() { lang = (lang + 1) % 4; page = "abc"; shift = if (lang == 2) 0 else 1; build(); s.toast(LN[lang]); s.after() }
+            fun tool(i: Int) {
+              fb()
+              when (i) {
+                0 -> setP("clip"); 1 -> nextLang(); 2 -> setP("emo"); 3 -> setP("notes"); 4 -> s.undoOp()
+                5 -> s.startActivity(Intent(s, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+              }
+            }
+            fun act(k: Key) {
+              when (k.id) {
+                "SH" -> { val n = SystemClock.uptimeMillis(); shift = if (n - lastSh < 320 && shift > 0) 2 else if (shift > 0) 0 else 1; lastSh = n; if (lang == 2) build() }
+                "S1" -> { page = "s1"; build() }
+                "S2" -> { page = "s2"; build() }
+                "AB" -> { page = "abc"; build() }
+                "EN" -> s.enter()
+                "NT" -> s.toggleNote()
+                else -> s.ins(if (page == "abc" && lang != 2 && shift > 0) k.id.uppercase() else k.id)
+              }
+            }
+            fun find(x: Float, y: Float): Key? { val e = dp(gp) / 2; return keys.firstOrNull { x >= it.x - e && x <= it.x + it.wd + e && y >= it.y - e && y <= it.y + it.h + e } }
+            fun dn(id: Int, x: Float, y: Float) {
+              val tb = dp(TB); val sg = dp(SG)
+              if (y < tb) { tool((x / width * 6).toInt().coerceIn(0, 5)); return }
+              if (y < tb + sg) { if (s.note < 0 && s.sug.isNotEmpty()) { fb(); s.pick((x / width * s.sug.size).toInt().coerceIn(0, s.sug.size - 1)) }; return }
+              if (panel() && y < panTop() + panH() + dp(gp)) { pId = id; px = x; py = y; pO = pOff; pMoved = false; return }
+              val k = find(x, y) ?: return
+              k.down = true; fx(k, x, y); fb()
+              val p = Ptr(k, x); ptrs[id] = p
+              if (k.id == "BS") {
+                s.back()
+                val r = object : Runnable { override fun run() { s.back(); hd.postDelayed(this, 55) } }
+                p.run = r; hd.postDelayed(r, 380)
+              } else if (k.id != "SP") {
+                act(k)
+                val alt = ALT[k.id]
+                if (alt != null && page == "abc") {
+                  val r = Runnable { p.lp = true; s.back(); s.ins(if (shift > 0) alt.uppercase() else alt); fb() }
+                  p.run = r; hd.postDelayed(r, 380)
+                }
+              }
+            }
+            fun release(p: Ptr) { p.k.down = false; p.k.rel = SystemClock.uptimeMillis(); p.run?.let { hd.removeCallbacks(it) }; postInvalidateOnAnimation() }
+            fun up(id: Int, x: Float) {
+              if (id == pId) {
+                pId = -1
+                if (!pMoved) {
+                  val its = items(); val cols = if (page == "emo") 8 else 1; val ch = dp(kh)
+                  val row = ((py - panTop() + pOff) / ch).toInt(); val col = (px / (width / cols.toFloat())).toInt().coerceIn(0, cols - 1)
+                  val m = its.getOrNull(row * cols + col) ?: return
+                  fb()
+                  if (cols == 1 && m.d != null && px > width - dp(50)) m.d.invoke() else m.f()
+                  invalidate()
+                }
+                return
+              }
+              val p = ptrs.remove(id) ?: return
+              release(p)
+              if (p.k.id == "SP") { if (Math.abs(x - p.x) > dp(60)) nextLang() else s.ins(" ") }
+            }
+            override fun onTouchEvent(e: MotionEvent): Boolean {
+              val i = e.actionIndex
+              when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> dn(e.getPointerId(i), e.getX(i), e.getY(i))
+                MotionEvent.ACTION_MOVE -> for (j in 0 until e.pointerCount) if (e.getPointerId(j) == pId) {
+                  val dy = e.getY(j) - py
+                  if (Math.abs(dy) > dp(8)) pMoved = true
+                  if (pMoved) { pOff = (pO - dy).coerceIn(0f, maxOff()); invalidate() }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> up(e.getPointerId(i), e.getX(i))
+                MotionEvent.ACTION_CANCEL -> { ptrs.values.forEach { release(it) }; ptrs.clear(); pId = -1 }
+              }
+              return true
+            }
+          }
+          EOF_9
+      - name: Build APK
+        working-directory: HoneyKeyboard
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HoneyKeyboard-APK
+          path: HoneyKeyboard/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create v${{ github.run_number }} HoneyKeyboard/app/build/outputs/apk/debug/app-debug.apk --repo ${{ github.repository }} --title "Honey Keyboard v${{ github.run_number }}" --notes "Debug APK build"
